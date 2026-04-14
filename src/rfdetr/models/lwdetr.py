@@ -150,7 +150,7 @@ class LWDETR(nn.Module):
             if hasattr(m, "export") and isinstance(m.export, Callable) and hasattr(m, "_export") and not m._export:
                 m.export()
 
-    def forward(self, samples: NestedTensor, targets=None):
+    def forward(self, samples: NestedTensor, targets=None, oracle_mask=None):
         """The forward expects a NestedTensor, which consists of:
            - samples.tensor: batched images, of shape [batch_size x 3 x H x W]
            - samples.mask: a binary mask of shape [batch_size x H x W], containing 1 on padded pixels
@@ -167,7 +167,7 @@ class LWDETR(nn.Module):
         """
         if isinstance(samples, (list, torch.Tensor)):
             samples = nested_tensor_from_tensor_list(samples)
-        features, poss = self.backbone(samples)
+        features, poss = self.backbone(samples, oracle_mask=oracle_mask)
 
         srcs = []
         masks = []
@@ -247,8 +247,8 @@ class LWDETR(nn.Module):
 
         return out
 
-    def forward_export(self, tensors):
-        srcs, _, poss = self.backbone(tensors)
+    def forward_export(self, tensors, oracle_mask=None):
+        srcs, _, poss = self.backbone(tensors, oracle_mask=oracle_mask)
         # only use one group in inference
         refpoint_embed_weight = self.refpoint_embed.weight[: self.num_queries]
         query_feat_weight = self.query_feat.weight[: self.num_queries]

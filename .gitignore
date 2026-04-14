@@ -203,3 +203,9 @@ notebooks/*.py
 
 # tracking work in progress
 tasks/
+
+# Images
+*.jpg
+
+*.txt
+*.json

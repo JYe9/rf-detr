@@ -22,9 +22,9 @@ class Joiner(nn.Sequential):
         super().__init__(backbone, position_embedding)
         self._export = False
 
-    def forward(self, tensor_list: NestedTensor):
+    def forward(self, tensor_list: NestedTensor, oracle_mask=None):
         """ """
-        x = self[0](tensor_list)
+        x = self[0](tensor_list, oracle_mask=oracle_mask)
         pos = []
         for x_ in x:
             pos.append(self[1](x_, align_dim_orders=False).to(x_.tensors.dtype))
@@ -38,8 +38,8 @@ class Joiner(nn.Sequential):
             if hasattr(m, "export") and isinstance(m.export, Callable) and hasattr(m, "_export") and not m._export:
                 m.export()
 
-    def forward_export(self, inputs: torch.Tensor):
-        feats, masks = self[0](inputs)
+    def forward_export(self, inputs: torch.Tensor, oracle_mask=None):
+        feats, masks = self[0](inputs, oracle_mask=oracle_mask)
         poss = []
         for feat, mask in zip(feats, masks):
             poss.append(self[1](mask, align_dim_orders=False).to(feat.dtype))
