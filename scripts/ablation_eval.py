@@ -38,6 +38,7 @@ BATCH_SIZE = 4
 RESOLUTION = 640
 PATCH_SIZE = 16
 TEST_LAYERS = [12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1]
+DILATE_PATCH_COUNT = 1
 TOTAL_BACKBONE_MACS = 36.92
 TOTAL_BACKBONE_LAYERS = 12
 
@@ -77,6 +78,7 @@ def generate_batch_oracle_masks(
     image_sizes: list[tuple[int, int]],
     patch_size: int = 16,
     resolution: int = 640,
+    dilate_patch_count: int = 0,
 ) -> torch.Tensor:
     """Generate boolean oracle masks [B, H_p, W_p] from GT boxes for a batch.
 
@@ -113,6 +115,11 @@ def generate_batch_oracle_masks(
             gy1 = int(math.floor((y1 / orig_h) * grid_h))
             gx2 = int(math.ceil((x2 / orig_w) * grid_w) - 1)
             gy2 = int(math.ceil((y2 / orig_h) * grid_h) - 1)
+
+            gx1 -= dilate_patch_count
+            gy1 -= dilate_patch_count
+            gx2 += dilate_patch_count
+            gy2 += dilate_patch_count
 
             gx1 = max(0, min(grid_w - 1, gx1))
             gy1 = max(0, min(grid_h - 1, gy1))
@@ -204,6 +211,7 @@ def run_layer_sweep(
     means: list[float],
     stds: list[float],
     device: torch.device,
+    dilate_patch_count: int = 0,
 ) -> None:
     """Run layer-wise oracle ablation, print summary, and append to output log."""
     layer_macs = TOTAL_BACKBONE_MACS / TOTAL_BACKBONE_LAYERS
@@ -211,6 +219,8 @@ def run_layer_sweep(
     with open(log_path, "w", encoding="utf-8") as f:
         f.write("RF-DETR Layer-wise Oracle Mask Ablation Results\n")
         f.write("=" * 72 + "\n\n")
+        f.write(f"Dilation Count: {dilate_patch_count}\n")
+        f.write(f"Test Layers   : {TEST_LAYERS}\n\n")
 
     for layer_idx in TEST_LAYERS:
         predictions: list[dict] = []
@@ -235,6 +245,7 @@ def run_layer_sweep(
                 image_sizes=orig_sizes,
                 patch_size=PATCH_SIZE,
                 resolution=RESOLUTION,
+                dilate_patch_count=dilate_patch_count,
             )
             active_sum += float(batch_masks.sum().item())
             active_count += int(batch_masks.numel())
@@ -268,6 +279,7 @@ def run_layer_sweep(
 
         summary = (
             f"\n[Layer {layer_idx}]\n"
+            f"  Dilation     : {dilate_patch_count}\n"
             f"  mAP@0.50:0.95 : {stats[0]:.4f}\n"
             f"  mAP@0.50      : {stats[1]:.4f}\n"
             f"  Active Ratio  : {active_ratio:.4f} ({active_ratio * 100.0:.2f}%)\n"
@@ -300,6 +312,7 @@ def main() -> None:
     print(f"  Patch size  : {PATCH_SIZE}")
     print(f"  Max dets    : {MAX_DETS}")
     print(f"  Test layers : {TEST_LAYERS}")
+    print(f"  Dilation    : {DILATE_PATCH_COUNT}")
     print(f"  Output dir  : {OUTPUT_DIR}")
     print()
 
@@ -330,6 +343,7 @@ def main() -> None:
         means=model.means,
         stds=model.stds,
         device=device,
+        dilate_patch_count=DILATE_PATCH_COUNT,
     )
 
 
