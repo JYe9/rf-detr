@@ -126,6 +126,16 @@ def generate_batch_oracle_masks(
     return batch_masks
 
 
+def generate_uniform_masks(batch_size: int, resolution: int = 640, patch_size: int = 16) -> torch.Tensor:
+    """Generate alternating keep/drop masks with exactly 50% token keep ratio."""
+    grid_h = resolution // patch_size
+    grid_w = resolution // patch_size
+    flat_mask = torch.zeros(grid_h * grid_w, dtype=torch.bool)
+    flat_mask[::2] = True
+    uniform_mask = flat_mask.view(grid_h, grid_w)
+    return uniform_mask.unsqueeze(0).expand(batch_size, -1, -1).clone()
+
+
 def preprocess_batch(
     pil_images: list[Image.Image],
     device: torch.device,
@@ -207,9 +217,9 @@ def run_layer_sweep(
 ) -> None:
     """Run layer-wise oracle ablation, print summary, and append to output log."""
     layer_macs = TOTAL_BACKBONE_MACS / TOTAL_BACKBONE_LAYERS
-    log_path = OUTPUT_DIR / "ablation_sweep_results.txt"
+    log_path = OUTPUT_DIR / "uniform_drop_sweep_results.txt"
     with open(log_path, "w", encoding="utf-8") as f:
-        f.write("RF-DETR Layer-wise Oracle Mask Ablation Results\n")
+        f.write("RF-DETR Uniform Token Dropping (50%) Sweep Results\n")
         f.write("=" * 72 + "\n\n")
 
     for layer_idx in TEST_LAYERS:
@@ -229,16 +239,20 @@ def run_layer_sweep(
                 stds=stds,
                 resolution=RESOLUTION,
             )
-            batch_masks = generate_batch_oracle_masks(
-                batch_ids=batch_ids,
-                coco_gt=coco_gt,
-                image_sizes=orig_sizes,
-                patch_size=PATCH_SIZE,
+            # batch_masks = generate_batch_oracle_masks(
+            #     batch_ids=batch_ids,
+            #     coco_gt=coco_gt,
+            #     image_sizes=orig_sizes,
+            #     patch_size=PATCH_SIZE,
+            #     resolution=RESOLUTION,
+            # )
+            batch_masks = generate_uniform_masks(
+                batch_size=len(batch_ids),
                 resolution=RESOLUTION,
-            )
+                patch_size=PATCH_SIZE,
+            ).to(device)
             active_sum += float(batch_masks.sum().item())
             active_count += int(batch_masks.numel())
-            batch_masks = batch_masks.to(device)
 
             with torch.no_grad():
                 outputs = raw_model(img_tensors, oracle_mask=batch_masks, drop_layer_idx=layer_idx)
@@ -291,7 +305,7 @@ def main() -> None:
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
     print("=" * 72)
-    print("RF-DETR Medium — Layer-wise Oracle Mask Ablation")
+    print("RF-DETR Medium — Uniform Token Dropping (50%)")
     print("=" * 72)
     print(f"  Dataset     : {DATASET_ROOT}")
     print(f"  Annotations : {ANNO_FILE}")
