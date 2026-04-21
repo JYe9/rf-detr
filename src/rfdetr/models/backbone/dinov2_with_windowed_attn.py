@@ -795,15 +795,147 @@ class WindowedDinov2WithRegistersEncoder(nn.Module):
         self.layer = nn.ModuleList([WindowedDinov2WithRegistersLayer(config) for _ in range(config.num_hidden_layers)])
         self.gradient_checkpointing = config.gradient_checkpointing
 
+    @staticmethod
+    def _infer_spatial_shape(
+        num_tokens: int,
+        reference_h: int,
+        reference_w: int,
+        divisor: int = 1,
+    ) -> Tuple[int, int]:
+        """Infer a (H, W) patch grid whose product matches ``num_tokens``."""
+        if num_tokens <= 0:
+            raise ValueError(f"Expected num_tokens > 0, got {num_tokens}.")
+        if divisor <= 0:
+            raise ValueError(f"Expected divisor > 0, got {divisor}.")
+
+        if (
+            reference_h > 0
+            and reference_w > 0
+            and reference_h * reference_w == num_tokens
+            and reference_h % divisor == 0
+            and reference_w % divisor == 0
+        ):
+            return reference_h, reference_w
+
+        aspect = float(reference_h) / float(reference_w) if reference_w > 0 else 1.0
+        best_hw = None
+        best_score = float("inf")
+        max_h = int(math.sqrt(num_tokens))
+        for h in range(1, max_h + 1):
+            if num_tokens % h != 0:
+                continue
+            w = num_tokens // h
+            if h % divisor != 0 or w % divisor != 0:
+                continue
+            score = abs((h / w) - aspect)
+            if score < best_score:
+                best_score = score
+                best_hw = (h, w)
+            score_swapped = abs((w / h) - aspect)
+            if score_swapped < best_score:
+                best_score = score_swapped
+                best_hw = (w, h)
+
+        if best_hw is None:
+            raise ValueError(
+                f"Could not infer a valid patch grid for num_tokens={num_tokens} "
+                f"with divisor={divisor}."
+            )
+        return best_hw
+
     def forward(
         self,
         hidden_states: torch.Tensor,
         output_attentions: bool = False,
         output_hidden_states: bool = False,
         return_dict: bool = True,
+        oracle_mask: Optional[torch.Tensor] = None,
+        drop_layer_idx: int = -1,
     ) -> Union[tuple, BaseModelOutput]:
         all_hidden_states = () if output_hidden_states else None
         all_self_attentions = () if output_attentions else None
+
+        token_mask = None
+        if oracle_mask is not None and drop_layer_idx >= 0:
+            seq_batch_size, sequence_length = hidden_states.shape[0], hidden_states.shape[1]
+            num_special_tokens = self.config.num_register_tokens + 1
+            num_patch_tokens = sequence_length - num_special_tokens
+            if num_patch_tokens <= 0:
+                raise ValueError(
+                    f"Invalid token layout: sequence_length={sequence_length}, "
+                    f"num_special_tokens={num_special_tokens}."
+                )
+
+            if oracle_mask.ndim != 3:
+                raise ValueError(
+                    f"Expected oracle_mask with shape [B, H_p, W_p], got {tuple(oracle_mask.shape)}."
+                )
+
+            mask_float = oracle_mask.unsqueeze(1).float()
+            if self.config.num_windows > 1:
+                num_windows = self.config.num_windows
+                num_windows_squared = num_windows**2
+                if seq_batch_size % num_windows_squared != 0:
+                    raise ValueError(
+                        f"Windowed batch size {seq_batch_size} is not divisible by num_windows^2="
+                        f"{num_windows_squared}."
+                    )
+                base_batch_size = seq_batch_size // num_windows_squared
+                if mask_float.shape[0] != base_batch_size:
+                    raise ValueError(
+                        f"oracle_mask batch size {mask_float.shape[0]} does not match expected "
+                        f"base batch size {base_batch_size}."
+                    )
+
+                total_patch_tokens = num_patch_tokens * num_windows_squared
+                ref_h, ref_w = int(mask_float.shape[-2]), int(mask_float.shape[-1])
+                target_h, target_w = self._infer_spatial_shape(
+                    total_patch_tokens,
+                    reference_h=ref_h,
+                    reference_w=ref_w,
+                    divisor=num_windows,
+                )
+                resized_mask = nn.functional.interpolate(mask_float, size=(target_h, target_w), mode="nearest")
+                window_h = target_h // num_windows
+                window_w = target_w // num_windows
+                patch_mask = resized_mask.reshape(
+                    base_batch_size,
+                    1,
+                    num_windows,
+                    window_h,
+                    num_windows,
+                    window_w,
+                )
+                patch_mask = patch_mask.permute(0, 2, 4, 1, 3, 5)
+                patch_mask = patch_mask.reshape(seq_batch_size, 1, window_h * window_w)
+                patch_mask = patch_mask.transpose(1, 2)
+            else:
+                if mask_float.shape[0] != seq_batch_size:
+                    raise ValueError(
+                        f"oracle_mask batch size {mask_float.shape[0]} does not match sequence batch size "
+                        f"{seq_batch_size}."
+                    )
+                ref_h, ref_w = int(mask_float.shape[-2]), int(mask_float.shape[-1])
+                target_h, target_w = self._infer_spatial_shape(
+                    num_patch_tokens,
+                    reference_h=ref_h,
+                    reference_w=ref_w,
+                )
+                resized_mask = nn.functional.interpolate(mask_float, size=(target_h, target_w), mode="nearest")
+                patch_mask = resized_mask.flatten(2).transpose(1, 2)
+
+            patch_mask = patch_mask.to(dtype=hidden_states.dtype, device=hidden_states.device)
+            special_token_mask = torch.ones(
+                (seq_batch_size, num_special_tokens, 1),
+                dtype=hidden_states.dtype,
+                device=hidden_states.device,
+            )
+            token_mask = torch.cat((special_token_mask, patch_mask), dim=1)
+            if token_mask.shape[1] != sequence_length:
+                raise ValueError(
+                    f"Prepared token mask length {token_mask.shape[1]} does not match sequence length "
+                    f"{sequence_length}."
+                )
 
         for i, layer_module in enumerate(self.layer):
             if output_hidden_states:
@@ -826,6 +958,8 @@ class WindowedDinov2WithRegistersEncoder(nn.Module):
                 layer_outputs = layer_module(hidden_states, output_attentions, run_full_attention)
 
             hidden_states = layer_outputs[0]
+            if token_mask is not None and i == drop_layer_idx:
+                hidden_states = hidden_states * token_mask
 
             if output_attentions:
                 all_self_attentions = all_self_attentions + (layer_outputs[1],)
@@ -1220,6 +1354,8 @@ class WindowedDinov2WithRegistersBackbone(WindowedDinov2WithRegistersPreTrainedM
         output_hidden_states: Optional[bool] = None,
         output_attentions: Optional[bool] = None,
         return_dict: Optional[bool] = None,
+        oracle_mask: Optional[torch.Tensor] = None,
+        drop_layer_idx: int = -1,
     ) -> BackboneOutput:
         """
         Returns:
@@ -1258,7 +1394,12 @@ class WindowedDinov2WithRegistersBackbone(WindowedDinov2WithRegistersPreTrainedM
         embedding_output = self.embeddings(pixel_values)
 
         outputs = self.encoder(
-            embedding_output, output_hidden_states=True, output_attentions=output_attentions, return_dict=return_dict
+            embedding_output,
+            output_hidden_states=True,
+            output_attentions=output_attentions,
+            return_dict=return_dict,
+            oracle_mask=oracle_mask,
+            drop_layer_idx=drop_layer_idx,
         )
 
         hidden_states = outputs.hidden_states if return_dict else outputs[1]

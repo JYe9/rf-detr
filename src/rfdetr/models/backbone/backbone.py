@@ -133,10 +133,10 @@ class Backbone(BackboneBase):
             logger.info("Merging and unloading LoRA weights")
             self.encoder = self.encoder.merge_and_unload()
 
-    def forward(self, tensor_list: NestedTensor, oracle_mask=None):
+    def forward(self, tensor_list: NestedTensor, oracle_mask=None, drop_layer_idx: int = -1):
         """ """
         # (H, W, B, C)
-        feats = self.encoder(tensor_list.tensors, oracle_mask=oracle_mask)
+        feats = self.encoder(tensor_list.tensors, oracle_mask=oracle_mask, drop_layer_idx=drop_layer_idx)
         feats = self.projector(feats)
         # x: [(B, C, H, W)]
         out = []
@@ -147,8 +147,8 @@ class Backbone(BackboneBase):
             out.append(NestedTensor(feat, mask))
         return out
 
-    def forward_export(self, tensors: torch.Tensor, oracle_mask=None):
-        feats = self.encoder(tensors, oracle_mask=oracle_mask)
+    def forward_export(self, tensors: torch.Tensor, oracle_mask=None, drop_layer_idx: int = -1):
+        feats = self.encoder(tensors, oracle_mask=oracle_mask, drop_layer_idx=drop_layer_idx)
         feats = self.projector(feats)
         out_feats = []
         out_masks = []

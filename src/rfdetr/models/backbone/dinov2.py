@@ -207,35 +207,21 @@ class DinoV2(nn.Module):
             new_interpolate_pos_encoding, self.encoder.embeddings
         )
 
-    def forward(self, x, oracle_mask=None):
+    def forward(self, x, oracle_mask=None, drop_layer_idx: int = -1):
         """
-        Modified Forward supporting Oracle Masking.
-        oracle_mask: torch.BoolTensor of shape [Batch, H_p, W_p], 
-                     where True=Foreground, False=Background.
+        Forward pass through DinoV2 backbone.
+        oracle_mask/drop_layer_idx are consumed by the windowed encoder when available.
         """
         block_size = self.patch_size * self.num_windows
         assert x.shape[2] % block_size == 0 and x.shape[3] % block_size == 0, (
             f"Backbone requires input shape to be divisible by {block_size}, but got {x.shape}"
         )
-        
-        # Original forward pass through DinoV2
-        output = self.encoder(x)
-        features = list(output[0]) # list of [B, C, H_i, W_i]
 
-        # Apply Oracle Masking if provided
-        if oracle_mask is not None:
-            # oracle_mask is [B, H_p, W_p]. We need [B, 1, H_p, W_p] for interpolation
-            mask_float = oracle_mask.unsqueeze(1).float()
-            
-            masked_features = []
-            for feat in features:
-                # Resize mask to current feature map resolution (e.g. 20x20, 40x40 etc.)
-                m = F.interpolate(mask_float, size=feat.shape[-2:], mode='nearest')
-                # Zero out background tokens
-                masked_features.append(feat * m)
-            return masked_features
-
-        return features
+        if isinstance(self.encoder, WindowedDinov2WithRegistersBackbone):
+            output = self.encoder(x, oracle_mask=oracle_mask, drop_layer_idx=drop_layer_idx)
+        else:
+            output = self.encoder(x)
+        return list(output[0])  # list of [B, C, H_i, W_i]
 
 
 if __name__ == "__main__":
