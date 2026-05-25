@@ -210,3 +210,12 @@ cache-gh/
 checkpoints/
 releases/
 tasks/
+
+# Images
+*.jpg
+
+# Text and JSON files
+*.txt
+*.json
+
+*.pth

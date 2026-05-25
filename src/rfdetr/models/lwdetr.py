@@ -284,6 +284,12 @@ class LWDETR(nn.Module):
                 if self.segmentation_head is not None:
                     out["pred_masks"] = masks_enc
 
+        # Bubble up sparsity loss for DataParallel
+        for module in self.backbone.modules():
+            if hasattr(module, 'saved_soft_mask'):
+                out['sparsity_loss'] = module.saved_soft_mask.mean()
+                break
+
         return out
 
     def forward_export(self, tensors):

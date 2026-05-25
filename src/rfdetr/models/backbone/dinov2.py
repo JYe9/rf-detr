@@ -66,6 +66,7 @@ class DinoV2(nn.Module):
         num_windows=4,
         positional_encoding_size=37,
         drop_path_rate=0.0,
+        use_router=False,
     ):
         super().__init__()
 
@@ -113,11 +114,11 @@ class DinoV2(nn.Module):
                 load_dinov2_weights = False
 
             if patch_size != 14:
-                logger.warning(
-                    f"Using patch size {patch_size} instead of 14, which means we're not loading"
-                    " DINOv2 backbone weights. This is not a problem if finetuning a pretrained"
-                    " RF-DETR model."
-                )
+                # logger.warning(
+                #     f"Using patch size {patch_size} instead of 14, which means we're not loading"
+                #     " DINOv2 backbone weights. This is not a problem if finetuning a pretrained"
+                #     " RF-DETR model."
+                # )
                 dino_config["patch_size"] = patch_size
                 load_dinov2_weights = False
 
@@ -127,6 +128,7 @@ class DinoV2(nn.Module):
                     num_windows=num_windows,
                     window_block_indexes=window_block_indexes,
                     gradient_checkpointing=gradient_checkpointing,
+                    use_router=use_router,
                 )
             else:
                 windowed_dino_config = WindowedDinov2WithRegistersConfig(
@@ -135,6 +137,7 @@ class DinoV2(nn.Module):
                     window_block_indexes=window_block_indexes,
                     num_register_tokens=0,
                     gradient_checkpointing=gradient_checkpointing,
+                    use_router=use_router,
                 )
             self.encoder = (
                 WindowedDinov2WithRegistersBackbone.from_pretrained(

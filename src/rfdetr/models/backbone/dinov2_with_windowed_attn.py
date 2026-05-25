@@ -252,6 +252,7 @@ class WindowedDinov2WithRegistersConfig(BackboneConfigMixin, PretrainedConfig):
         num_windows=1,
         window_block_indexes=None,
         gradient_checkpointing=False,
+        use_router=False,
         **kwargs,
     ):
         super().__init__(**kwargs)
@@ -284,6 +285,7 @@ class WindowedDinov2WithRegistersConfig(BackboneConfigMixin, PretrainedConfig):
             list(range(num_hidden_layers)) if window_block_indexes is None else window_block_indexes
         )
         self.gradient_checkpointing = gradient_checkpointing
+        self.use_router = use_router
 
 
 class Dinov2WithRegistersPatchEmbeddings(nn.Module):
@@ -748,7 +750,7 @@ class WindowedDinov2WithRegistersLayer(nn.Module):
         output_attentions: bool = False,
         run_full_attention: bool = False,
     ) -> Union[Tuple[torch.Tensor, torch.Tensor], Tuple[torch.Tensor]]:
-        assert not output_attentions, "output_attentions is not supported for windowed attention"
+        # assert not output_attentions, "output_attentions is not supported for windowed attention"
         shortcut = hidden_states
         if run_full_attention:
             # reshape x to remove windows
@@ -798,6 +800,10 @@ class WindowedDinov2WithRegistersEncoder(nn.Module):
         self.config = config
         self.layer = nn.ModuleList([WindowedDinov2WithRegistersLayer(config) for _ in range(config.num_hidden_layers)])
         self.gradient_checkpointing = config.gradient_checkpointing
+        
+        if getattr(config, "use_router", False):
+            from rfdetr.router import SoftRouter
+            self.router = SoftRouter(config.hidden_size)
 
     def forward(
         self,
@@ -809,30 +815,105 @@ class WindowedDinov2WithRegistersEncoder(nn.Module):
         all_hidden_states = () if output_hidden_states else None
         all_self_attentions = () if output_attentions else None
 
+        soft_mask = None
+
         for i, layer_module in enumerate(self.layer):
             if output_hidden_states:
                 all_hidden_states = all_hidden_states + (hidden_states,)
+
+
 
             if i > int(self.config.out_features[-1][5:]):
                 # early stop if we have reached the last output feature
                 break
 
             run_full_attention = i not in self.config.window_block_indexes
+            
+            # Dynamically request attentions for the last block if distilling
+            req_attns = output_attentions
+            if getattr(self.config, "extract_teacher", False) and i == 11:
+                req_attns = True
 
             if self.gradient_checkpointing and self.training:
                 layer_outputs = self._gradient_checkpointing_func(
                     layer_module.__call__,
                     hidden_states,
-                    output_attentions,
+                    req_attns,
                     run_full_attention,
                 )
             else:
-                layer_outputs = layer_module(hidden_states, output_attentions, run_full_attention)
+                layer_outputs = layer_module(hidden_states, req_attns, run_full_attention)
+                
+            if getattr(self.config, "extract_teacher", False) and i == 11:
+                self.layer12_attention = layer_outputs[1]
 
             hidden_states = layer_outputs[0]
 
+            if getattr(self.config, "use_router", False) and i == 7:
+                num_reg = self.config.num_register_tokens
+                num_non_spatial = 1 + num_reg
+                spatial_tokens = hidden_states[:, num_non_spatial:]
+                non_spatial_tokens = hidden_states[:, :num_non_spatial]
+                
+                router_mask = self.router(spatial_tokens)
+                self.saved_soft_mask = router_mask  # Save the raw router probabilities
+                
+                keep_ratio = getattr(self.config, "keep_ratio", 0.20)
+                N_tokens = router_mask.shape[1]
+                K = max(1, int(N_tokens * keep_ratio))
+                
+                # Top-K indices
+                _, topk_indices = torch.topk(router_mask.squeeze(-1), K, dim=1)
+                topk_indices, _ = torch.sort(topk_indices, dim=1)
+                
+                # Gather physical tokens and their probabilities
+                gathered_spatial = torch.gather(
+                    spatial_tokens, 
+                    dim=1, 
+                    index=topk_indices.unsqueeze(-1).expand(-1, -1, spatial_tokens.size(2))
+                )
+                gathered_probs = torch.gather(
+                    router_mask,
+                    dim=1,
+                    index=topk_indices.unsqueeze(-1)
+                )
+                
+                # Multiply to maintain gradient flow for Hungarian Loss (Straight-Through Estimator)
+                gathered_spatial = gathered_spatial * (gathered_probs - gathered_probs.detach() + 1.0)
+                
+                # Form the new physically reduced sequence
+                hidden_states = torch.cat([non_spatial_tokens, gathered_spatial], dim=1)
+                
+                # Save indices and original length for the scatter step later
+                self.saved_topk_indices = topk_indices
+                self.original_spatial_len = N_tokens
+
             if output_attentions:
                 all_self_attentions = all_self_attentions + (layer_outputs[1],)
+
+        if getattr(self.config, "use_router", False) and hasattr(self, "saved_topk_indices"):
+            num_non_spatial = 1 + self.config.num_register_tokens
+            
+            def scatter_fn(hs):
+                if hs.size(1) == self.original_spatial_len + num_non_spatial:
+                    return hs
+                ns_tokens = hs[:, :num_non_spatial, :]
+                p_spatial = hs[:, num_non_spatial:, :]
+                z_spatial = torch.zeros(
+                    (p_spatial.size(0), self.original_spatial_len, p_spatial.size(2)),
+                    dtype=p_spatial.dtype,
+                    device=p_spatial.device
+                )
+                s_spatial = z_spatial.scatter(
+                    dim=1, 
+                    index=self.saved_topk_indices.unsqueeze(-1).expand(-1, -1, p_spatial.size(2)), 
+                    src=p_spatial
+                )
+                return torch.cat([ns_tokens, s_spatial], dim=1)
+                
+            hidden_states = scatter_fn(hidden_states)
+            if output_hidden_states:
+                all_hidden_states = tuple(scatter_fn(hs) for hs in all_hidden_states)
 
         if output_hidden_states:
             all_hidden_states = all_hidden_states + (hidden_states,)
