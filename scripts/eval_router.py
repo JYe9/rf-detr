@@ -49,14 +49,16 @@ def eval_router(args):
     print(f"✅ Pre-Trained Weights Successfully Loaded! (Patch Embeddings STD: {patch_weight.std().item():.6f})")
     # --------------------------------
     
-    # FORCE THE ROUTER OFF (Robust Traversal)
+    # Configure router settings based on CLI arguments
     for module in nn_model.modules():
         if hasattr(module, "config"):
-            module.config.use_router = False  # Turn OFF the router
-            module.config.keep_ratio = 1.0    # Use 100% of tokens
+            module.config.use_router = args.use_router
+            # If router is off, strictly force keep_ratio to 1.0 (100% dense)
+            module.config.keep_ratio = args.keep_ratio if args.use_router else 1.0 
+
         elif module.__class__.__name__ == "DinoV2":
-            module.use_router = False
-            module.keep_ratio = 1.0
+            module.use_router = args.use_router
+            module.keep_ratio = args.keep_ratio if args.use_router else 1.0
         
     encoder = None
     for module in nn_model.modules():
@@ -89,11 +91,20 @@ def eval_router(args):
         k = k.replace('module.', '')
         if k.startswith('model.'):
             k = k[6:] # strip 'model.' prefix
+        
+        # Dynamically map short router keys to their full expected paths
+        if k in ['conv.0.weight', 'conv.0.bias', 'conv.2.weight', 'conv.2.bias']:
+            k = 'backbone.0.encoder.encoder.encoder.router.' + k
+        elif k.startswith('router.conv.'):
+            k = 'backbone.0.encoder.encoder.encoder.' + k
+            
         cleaned_state_dict[k] = v
 
     missing, unexpected = nn_model.load_state_dict(cleaned_state_dict, strict=False)
-    print(f"Missing keys: {len(missing)} (Should only be router-related keys)")
+    print(f"Missing keys: {len(missing)}")
     print(f"Unexpected keys: {len(unexpected)}")
+    if len(unexpected) > 0:
+        print(f"Unexpected keys list: {unexpected}")
     
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     nn_model.to(device)
@@ -204,7 +215,8 @@ if __name__ == "__main__":
     parser.add_argument("--data_dir", type=str, required=True, help="Path to the test-dev images directory")
     parser.add_argument("--anno_file", type=str, required=True, help="Path to the instances_test_dev.json file")
     parser.add_argument("--weights", type=str, default="results/router_weights/router_epoch_9.pth", help="Path to the trained router weights")
-    parser.add_argument("--keep_ratio", type=float, default=0.20, help="Top-K token keeping ratio")
+    parser.add_argument('--use_router', action='store_true', help='Enable the Soft Content-Aware Router')
+    parser.add_argument('--keep_ratio', type=float, default=0.20, help='Fraction of tokens to keep (e.g., 0.20)')
     args = parser.parse_args()
     
     with torch.no_grad():
