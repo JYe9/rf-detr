@@ -9,6 +9,21 @@ import argparse
 
 # Import the specific model setup required
 from rfdetr.variants import RFDETRMedium
+from torchvision.datasets import CocoDetection
+
+class CocoDistillDataset(CocoDetection):
+    """
+    Dataset for COCO that returns (image, dummy_label) for distillation training.
+    """
+    def __init__(self, root, ann_file, transform=None):
+        super().__init__(root, ann_file)
+        self.transform = transform
+        
+    def __getitem__(self, idx):
+        img, _ = super().__getitem__(idx)
+        if self.transform:
+            img = self.transform(img)
+        return img, 0
 
 class VisDroneImageOnlyDataset(Dataset):
     """
@@ -61,7 +76,15 @@ def train_router(args):
     if encoder is None:
         raise ValueError("Could not find the DINOv2 Encoder module inside the model wrapper.")
         
-    encoder.config.use_router = True
+    # Force use_router = True but bypass physical Top-K dropping by setting keep_ratio = 1.0
+    for module in nn_model.modules():
+        if hasattr(module, "config"):
+            module.config.use_router = True
+            module.config.keep_ratio = 1.0
+        elif module.__class__.__name__ == "DinoV2":
+            module.use_router = True
+            module.keep_ratio = 1.0
+            
     encoder.config.extract_teacher = True
     
     # Instantiate the SoftRouter natively on the encoder if it doesn't exist
@@ -95,7 +118,7 @@ def train_router(args):
         transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])
     ])
     
-    dataset = VisDroneImageOnlyDataset(data_dir=args.data_dir, transform=transform)
+    dataset = CocoDistillDataset(root=args.data_dir, ann_file=args.anno_file, transform=transform)
     dataloader = DataLoader(dataset, batch_size=args.batch_size, shuffle=True, num_workers=2, drop_last=True)
     
     os.makedirs("results/router_weights", exist_ok=True)
@@ -159,6 +182,7 @@ def train_router(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Train Soft Content-Aware Router")
     parser.add_argument("--data_dir", type=str, required=True, help="Path to the training images directory")
+    parser.add_argument("--anno_file", type=str, required=True, help="Path to the COCO annotations JSON file")
     parser.add_argument("--batch_size", type=int, default=4, help="Batch size")
     parser.add_argument("--epochs", type=int, default=10, help="Number of epochs")
     parser.add_argument("--lambda_s", type=float, default=0.5, help="Sparsity penalty weight")
