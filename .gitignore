@@ -213,6 +213,7 @@ tasks/
 
 # Images
 *.jpg
+*.png
 
 # Text and JSON files
 *.txt

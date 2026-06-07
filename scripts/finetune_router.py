@@ -65,6 +65,7 @@ def main():
     parser.add_argument("--data_dir", type=str, required=True, help="Path to VisDrone train images")
     parser.add_argument("--anno_file", type=str, required=True, help="Path to VisDrone train instances.json")
     parser.add_argument("--weights", type=str, default="results/router_weights/router_epoch_9.pth", help="Initial router weights")
+    parser.add_argument('--router_weights', type=str, default=None, help='Path to the distilled router weights from Phase 2')
     parser.add_argument("--batch_size", type=int, default=4)
     parser.add_argument("--epochs", type=int, default=10)
     parser.add_argument("--lambda_s", type=float, default=0.1, help="Sparsity penalty weight")
@@ -105,8 +106,35 @@ def main():
             from rfdetr.router import SoftRouter
             encoder.router = SoftRouter(encoder.config.hidden_size).to(device)
             
-        print(f"Loading router weights from {args.weights}...")
-        encoder.router.load_state_dict(torch.load(args.weights, map_location=device, weights_only=True))
+        if args.router_weights is not None:
+            print(f"Loading router weights from {args.router_weights}...")
+            state_dict = torch.load(args.router_weights, map_location=device, weights_only=False)
+            
+            if "model" in state_dict:
+                state_dict = state_dict["model"]
+                
+            cleaned_state_dict = {}
+            for k, v in state_dict.items():
+                k = k.replace('module.', '')
+                if k.startswith('model.'):
+                    k = k[6:] # strip 'model.' prefix
+                
+                # Dynamically map short router keys to their full expected paths
+                if k in ['conv.0.weight', 'conv.0.bias', 'conv.2.weight', 'conv.2.bias']:
+                    k = 'backbone.0.encoder.encoder.encoder.router.' + k
+                elif k.startswith('router.conv.'):
+                    k = 'backbone.0.encoder.encoder.encoder.' + k
+                    
+                cleaned_state_dict[k] = v
+                
+            missing, unexpected = nn_model.load_state_dict(cleaned_state_dict, strict=False)
+            print(f"Missing keys: {len(missing)}")
+            print(f"Unexpected keys: {len(unexpected)}")
+            if len(unexpected) > 0:
+                print(f"Unexpected keys list: {unexpected}")
+        else:
+            print(f"Loading router weights from {args.weights}...")
+            encoder.router.load_state_dict(torch.load(args.weights, map_location=device, weights_only=True))
     else:
         raise RuntimeError("Could not find the DINOv2 Encoder in the model!")
 
