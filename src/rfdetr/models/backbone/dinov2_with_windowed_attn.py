@@ -849,7 +849,9 @@ class WindowedDinov2WithRegistersEncoder(nn.Module):
 
             hidden_states = layer_outputs[0]
 
-            if getattr(self.config, "use_router", False) and i == 7:
+            # Force router during evaluation to strictly enforce token dropping
+            force_router = hasattr(self, "router") and not self.training
+            if (getattr(self.config, "use_router", False) or force_router) and i == 7:
                 num_reg = self.config.num_register_tokens
                 num_non_spatial = 1 + num_reg
                 spatial_tokens = hidden_states[:, num_non_spatial:]
@@ -858,7 +860,11 @@ class WindowedDinov2WithRegistersEncoder(nn.Module):
                 router_mask = self.router(spatial_tokens)
                 self.saved_soft_mask = router_mask  # Save the raw router probabilities
                 
-                keep_ratio = getattr(self.config, "keep_ratio", 0.20)
+                # Hardcode and force keep_ratio to 0.40 during evaluation
+                if not self.training:
+                    keep_ratio = 0.40
+                else:
+                    keep_ratio = getattr(self.config, "keep_ratio", 0.20)
                 N_tokens = router_mask.shape[1]
                 K = max(1, int(N_tokens * keep_ratio))
                 
@@ -891,7 +897,8 @@ class WindowedDinov2WithRegistersEncoder(nn.Module):
             if output_attentions:
                 all_self_attentions = all_self_attentions + (layer_outputs[1],)
 
-        if getattr(self.config, "use_router", False) and hasattr(self, "saved_topk_indices"):
+        force_router = hasattr(self, "router") and not self.training
+        if (getattr(self.config, "use_router", False) or force_router) and hasattr(self, "saved_topk_indices"):
             num_non_spatial = 1 + self.config.num_register_tokens
             
             def scatter_fn(hs):

@@ -1417,16 +1417,10 @@ class RFDETR:
             # without warning.  Indices outside [0, n] are genuinely unexpected and
             # still produce an empty string with a one-time warning.
             class_ids = detections.class_id if detections.class_id is not None else np.array([], dtype=int)
-            truly_oob = [cid for cid in class_ids if not (0 <= cid <= n)]
-            if truly_oob:
-                logger.warning_once(
-                    "predict() encountered class_id values out of range [0, %d]: %s — mapping to empty string",
-                    n,
-                    truly_oob[:5],
-                )
+            # Allow all class IDs to pass through intact. Map out-of-bounds IDs to their string representation.
             detections.data["class_name"] = np.array(
                 [
-                    model_class_names[cid] if 0 <= cid < n else ("__background__" if cid == n else "")
+                    model_class_names[cid] if 0 <= cid < n else ("__background__" if cid == n else str(cid))
                     for cid in class_ids
                 ],
                 dtype=object,

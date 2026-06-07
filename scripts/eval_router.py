@@ -49,17 +49,6 @@ def eval_router(args):
     print(f"✅ Pre-Trained Weights Successfully Loaded! (Patch Embeddings STD: {patch_weight.std().item():.6f})")
     # --------------------------------
     
-    # Configure router settings based on CLI arguments
-    for module in nn_model.modules():
-        if hasattr(module, "config"):
-            module.config.use_router = args.use_router
-            # If router is off, strictly force keep_ratio to 1.0 (100% dense)
-            module.config.keep_ratio = args.keep_ratio if args.use_router else 1.0 
-
-        elif module.__class__.__name__ == "DinoV2":
-            module.use_router = args.use_router
-            module.keep_ratio = args.keep_ratio if args.use_router else 1.0
-        
     encoder = None
     for module in nn_model.modules():
         if hasattr(module, 'layer12_attention') or module.__class__.__name__ == 'WindowedDinov2WithRegistersEncoder':
@@ -105,6 +94,17 @@ def eval_router(args):
     print(f"Unexpected keys: {len(unexpected)}")
     if len(unexpected) > 0:
         print(f"Unexpected keys list: {unexpected}")
+        
+    # Configure router settings based on CLI arguments
+    for module in nn_model.modules():
+        if hasattr(module, "config"):
+            module.config.use_router = args.use_router
+            # If router is off, strictly force keep_ratio to 1.0 (100% dense)
+            module.config.keep_ratio = args.keep_ratio if args.use_router else 1.0 
+
+        elif module.__class__.__name__ == "DinoV2":
+            module.use_router = args.use_router
+            module.keep_ratio = args.keep_ratio if args.use_router else 1.0
     
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     nn_model.to(device)
@@ -168,8 +168,11 @@ def eval_router(args):
                 w, h = x2 - x1, y2 - y1
                 
                 pred_class_id = int(class_ids[i])
-                # The model natively outputs the correct COCO category IDs [1, 90].
-                mapped_category_id = pred_class_id
+                # Map continuous model output IDs (0-79) to valid COCO category IDs (1-90).
+                if 0 <= pred_class_id < len(COCO_CLASSES):
+                    mapped_category_id = COCO_CLASSES[pred_class_id]
+                else:
+                    mapped_category_id = pred_class_id
                 
                 # COCO format: [x, y, width, height]
                 results.append({
