@@ -210,3 +210,7 @@ cache-gh/
 checkpoints/
 releases/
 tasks/
+
+/scripts
+/results
+
